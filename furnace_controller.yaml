@@ -1,0 +1,623 @@
+esphome:
+  name: furnace_controller
+  friendly_name: Thermostat
+
+  # Boot Sequence to set backlight and make a noise to test those functions
+  on_boot:
+    then:
+      # Turn down the backlight
+      - delay: 1000ms
+      - light.turn_on:
+          id: display_backlight
+          brightness: 50%
+      - delay: 500ms
+      - switch.turn_on: board_buzzer
+      - delay: 1000ms
+      - switch.turn_off: board_buzzer
+
+
+external_components:
+  - source: github://pr#10071
+    components: [waveshare_io_ch32v003]
+    refresh: 1h
+
+  - source: github://pr#14358
+    components: [gt911]
+    refresh: 1h
+
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  framework:
+    type: esp-idf
+
+  # Flash/RAM settings for high performance
+  flash_size: 16MB
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+logger:
+  level: DEBUG
+
+api:
+  setup_priority: 200
+  encryption:
+    key: !secret dev_device_api_key
+  reboot_timeout: 0s
+
+ota:
+  - platform: esphome
+    setup_priority: 200
+    password: !secret ota_password
+
+# ================================================================
+# WiFi Related Settings
+# ================================================================
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  fast_connect: true
+  manual_ip:
+    static_ip: !secret ip_eh_thermostat
+    subnet: !secret ip_subnet
+    gateway: !secret ip_gateway
+    dns1: !secret ip_dns1
+
+web_server:
+  setup_priority: 200
+  version: 2
+
+# ================================================================
+# I2C Buses
+# ================================================================
+i2c:
+  # IO Expander, I2C lines on external connector, RTC, Touchscreen
+  - id: bus_a
+    setup_priority: 1000
+    sda: GPIO15
+    scl: GPIO7
+    scan: true
+    frequency: 400kHz
+
+
+# ================================================================
+# SPI for display
+# ================================================================
+spi:
+  - id: spi0
+    clk_pin: GPIO2
+    mosi_pin: GPIO1
+
+# ================================================================
+# IO Expander (New Waveshare mcu based ch32v003)
+# Using external PR component until integrated.
+# ================================================================
+waveshare_io_ch32v003:
+  - id: wave_io_hub
+    setup_priority: 850
+    address: 0x24
+    i2c_id: bus_a
+
+# ================================================================
+# Real Time Clock (RTC) 
+# ================================================================
+time:
+  - platform: pcf85063
+    setup_priority: 600
+    id: pcf85063_time
+    update_interval: never
+    i2c_id: bus_a
+
+  - platform: homeassistant  # This is our main time source ...
+    setup_priority: 600
+    on_time_sync:
+      then:
+        #update the RTC when HA synchronization was successful
+        pcf85063.write_time:
+
+# ================================================================
+# Basic internal sensors for diagnostics and monitoring
+# ================================================================
+sensor:
+  - platform: wifi_signal
+    setup_priority: 200
+    name: "$device_name WiFi Signal"
+    id: sensor_wifi
+    update_interval: 60s
+    entity_category: "diagnostic"
+
+  - platform: uptime
+    setup_priority: 200
+    id: uptime_sensor
+    name: "$device_name Uptime"
+    update_interval: 15s
+    entity_category: "diagnostic"
+
+  - platform: homeassistant
+    id: ha_current_temp
+    entity_id: sensor.livingroom_environmental_temperature
+    on_value:
+      then:
+        - lambda: |-
+            id(current_temp) = x;
+            char buf[8];
+            snprintf(buf, sizeof(buf), "%.1f°C", x);
+            lv_label_set_text(id(current_temp_label), buf);
+# ================================================================
+# UART
+# ================================================================
+uart:
+- id: mod_uart
+  tx_pin: GPIO43
+  rx_pin: GPIO44
+  baud_rate: 115200 #make sure it mathches the relay board.
+
+# ================================================================
+# Modbus (RS485) 
+# ================================================================  
+modbus:
+- id: modbus1
+  uart_id: mod_uart
+
+modbus_controller:
+- id: modbus_device
+  address: 1
+  modbus_id: modbus1
+
+# ================================================================
+# Outputs on the IO Expander
+# ================================================================
+output:
+  # PWM output for backlight control.
+  # Inverted and zero_means_zero to match Waveshare's circuitry and prevent
+  # flickering at low levels.
+  - platform: waveshare_io_ch32v003
+    waveshare_io_ch32v003_id: wave_io_hub
+    id: wave_io_pwm_output
+    inverted: true
+    zero_means_zero: true
+    safe_pwm_levels:  # 0...255
+      min_value: 0    # Default: 0
+      max_value: 247  # Default: 247. Safe max for ESP32S3-Touch-LCD-7B circuitry
+
+switch: #Need to define and use this or buzzer just stays on at boot.
+  - platform: gpio
+    name: "Onboard Buzzer"
+    id: board_buzzer
+    setup_priority: 700
+    pin:
+      waveshare_io_ch32v003: wave_io_hub
+      number: 6
+      mode:
+        output: true
+      inverted: False
+
+# ================================================================
+# Light (Backlight Control)
+# ================================================================
+light:
+  - platform: monochromatic
+    name: "Display Backlight"
+    id: display_backlight
+    output: wave_io_pwm_output
+    restore_mode: ALWAYS_ON
+    default_transition_length: 1s
+
+# ================================================================
+# Touchscreen (GT911)
+# Don't specify the I2C address on this board, the driver looks for it or sets it.
+# The interrupt pin on this board is on the IO expander so only useable for initialization., 
+# ================================================================
+touchscreen:
+  - platform: gt911
+    setup_priority: 600
+    id: touch_panel
+    i2c_id: bus_a
+    display: lcd_display
+    update_interval: 20ms
+
+    intcfg_pin:
+      waveshare_io_ch32v003: wave_io_hub
+      number: 2
+
+    reset_pin:
+      waveshare_io_ch32v003: wave_io_hub
+      number: 1
+
+    # on_touch:
+    #   - logger.log:
+    #       format: "Touch at %d/%d"
+    #       args: [touch.x, touch.y]
+
+# ================================================================
+# Display Driver (ST7701S via mipi_rgb)
+# ================================================================
+display:
+  - platform: mipi_rgb
+    setup_priority: 750
+    model: WAVESHARE-4-480X480
+    id: lcd_display
+    reset_pin:
+      waveshare_io_ch32v003: wave_io_hub
+      number: 3
+    pixel_mode: 18bit
+    init_sequence:
+      - [0x11, 0x00]
+      - [0xFF, 0x77, 0x01, 0x00, 0x00, 0x10]
+      - [0xC0, 0x3B, 0x00]
+      - [0xC1, 0x0D, 0x02]
+      - [0xC2, 0x21, 0x08]
+      - [0xCD, 0x08]
+      - [0xB0, 0x00, 0x11, 0x18, 0x0E, 0x11, 0x06, 0x07, 0x08, 0x07, 0x22, 0x04, 0x12, 0x0F, 0xAA, 0x31, 0x18]
+      - [0xB1, 0x00, 0x11, 0x19, 0x0E, 0x12, 0x07, 0x08, 0x08, 0x08, 0x22, 0x04, 0x11, 0x11, 0xA9, 0x32, 0x18]
+      - [0xFF, 0x77, 0x01, 0x00, 0x00, 0x11]
+      - [0xB0, 0x60]
+      - [0xB1, 0x30]
+      - [0xB2, 0x87]
+      - [0xB3, 0x80]
+      - [0xB5, 0x49]
+      - [0xB7, 0x85]
+      - [0xB8, 0x21]
+      - [0xC1, 0x78]
+      - [0xC2, 0x78]
+      - delay 20ms
+      - [0xE0, 0x00, 0x1B, 0x02]
+      - [0xE1, 0x08, 0xA0, 0x00, 0x00, 0x07, 0xA0, 0x00, 0x00, 0x00, 0x44, 0x44]
+      - [0xE2, 0x11, 0x11, 0x44, 0x44, 0xED, 0xA0, 0x00, 0x00, 0xEC, 0xA0, 0x00, 0x00]
+      - [0xE3, 0x00, 0x00, 0x11, 0x11]
+      - [0xE4, 0x44, 0x44]
+      - [0xE5, 0x0A, 0xE9, 0xD8, 0xA0, 0x0C, 0xEB, 0xD8, 0xA0, 0x0E, 0xED, 0xD8, 0xA0, 0x10, 0xEF, 0xD8, 0xA0]
+      - [0xE6, 0x00, 0x00, 0x11, 0x11]
+      - [0xE7, 0x44, 0x44]
+      - [0xE8, 0x09, 0xE8, 0xD8, 0xA0, 0x0B, 0xEA, 0xD8, 0xA0, 0x0D, 0xEC, 0xD8, 0xA0, 0x0F, 0xEE, 0xD8, 0xA0]
+      - [0xEB, 0x02, 0x00, 0xE4, 0xE4, 0x88, 0x00, 0x40]
+      - [0xEC, 0x3C, 0x00]
+      - [0xED, 0xAB, 0x89, 0x76, 0x54, 0x02, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x20, 0x45, 0x67, 0x98, 0xBA]
+      - [0xFF, 0x77, 0x01, 0x00, 0x00, 0x00]
+
+# Init sequence built from:
+# https://github.com/waveshareteam/Waveshare-ESP32-components/blob/master/bsp/esp32_s3_touch_lcd_4/esp32_s3_touch_lcd_4.c
+# Pin verifications done against:
+# https://github.com/waveshareteam/Waveshare-ESP32-components/blob/master/bsp/esp32_s3_touch_lcd_4/include/bsp/esp32_s3_touch_lcd_4.h
+
+
+# ================================================================
+# LVGL
+# ================================================================
+globals:
+  - id: heat_setpoint
+    type: float
+    restore_value: true
+    initial_value: "20"
+  - id: ac_setpoint
+    type: float
+    restore_value: true
+    initial_value: "24"
+  - id: current_temp
+    type: float
+    restore_value: false
+    initial_value: "22"
+
+lvgl:
+  theme:
+    arc:
+      arc_color: 0x2D2D2D
+      arc_width: 16
+      knob:
+        bg_color: 0xFFFFFF
+        radius: circle
+        pad_all: 5
+    label:
+      text_color: 0xFFFFFF
+      text_font: montserrat_28
+
+  style_definitions:
+    - id: style_bg
+      bg_color: 0x0D0D0D
+      border_width: 0
+
+    - id: style_heat_arc
+      arc_color: 0xFF6B35
+      arc_width: 20
+
+    - id: style_ac_arc
+      arc_color: 0x35A7FF
+      arc_width: 20
+
+    - id: style_track_arc
+      arc_color: 0x2A2A2A
+      arc_width: 20
+
+    - id: style_center_label
+      text_color: 0xFFFFFF
+      text_font: montserrat_48
+      bg_color: 0x00000000
+      border_width: 0
+
+    - id: style_sub_label
+      text_color: 0x888888
+      text_font: montserrat_20
+      bg_color: 0x00000000
+      border_width: 0
+
+    - id: style_heat_label
+      text_color: 0xFF6B35
+      text_font: montserrat_24
+      bg_color: 0x00000000
+      border_width: 0
+
+    - id: style_ac_label
+      text_color: 0x35A7FF
+      text_font: montserrat_24
+      bg_color: 0x00000000
+      border_width: 0
+
+    - id: style_mode_btn
+      bg_color: 0x1E1E1E
+      border_color: 0x444444
+      border_width: 1
+      radius: 20
+      text_color: 0xAAAAAA
+      text_font: montserrat_16
+
+    - id: style_mode_btn_active
+      bg_color: 0x4a665c
+      border_color: 0x19d14a
+      border_width: 3
+      radius: 20
+      text_color: 0xFFFFFF
+
+  pages:
+    - id: main_page
+      widgets:
+        # ── Background ──────────────────────────────────────────────
+        - obj:
+            id: background
+            width: 480
+            height: 480
+            styles: style_bg
+            align: CENTER
+
+
+        # -- HEAT Arc Slider (outer, orange) --------------------------
+        # Native Celsius range: min_value=10, max_value=35
+        # arc value IS the temperature in degrees C directly
+        - arc:
+            id: heat_arc
+            align: CENTER
+            width: 420
+            height: 420
+            start_angle: 150
+            end_angle: 30
+            value: 20
+            min_value: 10
+            max_value: 35
+            arc_color: 0x2A1A10  # dim track
+            arc_width: 24
+            indicator:
+              arc_color: 0xFF6B35
+              arc_width: 24
+            knob:
+              bg_color: 0xF9EE20
+              radius: 11
+              pad_all: 5
+            on_value:
+              then:
+                - lambda: |-
+                    id(heat_setpoint) = x;
+                    char buf[8];
+                    snprintf(buf, sizeof(buf), "%d°C", x);
+                    lv_label_set_text(id(heat_val_label), buf);
+                    // Enforce: heat must stay at least 1°C below AC
+                    if (x >= (int)id(ac_setpoint) - 1) {
+                      id(ac_setpoint) = x + 1;
+                      lv_arc_set_value(id(ac_arc), (int)id(ac_setpoint));
+                      snprintf(buf, sizeof(buf), "%d°C", (int)id(ac_setpoint));
+                      lv_label_set_text(id(ac_val_label), buf);
+                    }
+
+        # -- AC Arc Slider (inner, blue) --------------------------------
+        # Native Celsius range: min_value=10, max_value=35
+        # arc value IS the temperature in degrees C directly
+        - arc:
+            id: ac_arc
+            align: CENTER
+            width: 360
+            height: 360
+            start_angle: 150
+            end_angle: 30
+            value: 24
+            min_value: 10
+            max_value: 35
+            arc_color: 0x101A2A  # dim track
+            arc_width: 24
+            indicator:
+              arc_color: 0x35A7FF
+              arc_width: 24
+            knob:
+              bg_color: 0xF9EE20
+              radius: 11
+              pad_all: 5
+            on_value:
+              then:
+                - lambda: |-
+                    id(ac_setpoint) = x;
+                    char buf[8];
+                    snprintf(buf, sizeof(buf), "%d°C", x);
+                    lv_label_set_text(id(ac_val_label), buf);
+                    // Enforce: AC must stay at least 1°C above heat
+                    if (x <= (int)id(heat_setpoint) + 1) {
+                      id(heat_setpoint) = x - 1;
+                      lv_arc_set_value(id(heat_arc), (int)id(heat_setpoint));
+                      snprintf(buf, sizeof(buf), "%d°C", (int)id(heat_setpoint));
+                      lv_label_set_text(id(heat_val_label), buf);
+                    }
+
+        # ── Current Temperature (center) ────────────────────────────
+        - label:
+            id: current_temp_label
+            align: CENTER
+            y: -20
+            text: "22°"
+            styles: style_center_label
+
+        - label:
+            align: CENTER
+            y: 22
+            text: "CURRENT"
+            styles: style_sub_label
+
+        # ── Unit label ───────────────────────────────────────────────
+        - label:
+            align: CENTER
+            y: 50
+            text: "°C"
+            text_color: 0x555555
+            text_font: montserrat_20
+
+        # ── Heat setpoint value label (lower-left) ───────────────────
+        - label:
+            align: CENTER
+            x: -80
+            y: 150
+            text: "HEAT"
+            text_color: 0xFF6B35
+            text_font: montserrat_16
+
+        - label:
+            id: heat_val_label
+            align: CENTER
+            x: -80
+            y: 175
+            text: "20°"
+            text_color: 0xFF6B35
+            text_font: montserrat_28
+
+        # ── AC setpoint value label (lower-right) ────────────────────
+        - label:
+            align: CENTER
+            x: 80
+            y: 150
+            text: "COOL"
+            text_color: 0x35A7FF
+            text_font: montserrat_16
+
+        - label:
+            id: ac_val_label
+            align: CENTER
+            x: 80
+            y: 175
+            text: "24°"
+            text_color: 0x35A7FF
+            text_font: montserrat_28
+
+        # ── Mode buttons (bottom strip) ──────────────────────────────
+        - button:
+            id: mode_off_btn
+            align: CENTER
+            x: -130
+            y: 210
+            width: 85
+            height: 40
+            styles: style_mode_btn
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "OFF"
+                  text_font: montserrat_16
+            on_click:
+              then:
+                - lambda: |-
+                    lv_obj_set_style_border_color(id(mode_off_btn),  lv_color_hex(0x19d14a), 0);
+                    lv_obj_set_style_border_color(id(mode_heat_btn), lv_color_hex(0x444444), 0);
+                    lv_obj_set_style_border_color(id(mode_auto_btn), lv_color_hex(0x444444), 0);
+                    lv_obj_set_style_border_color(id(mode_cool_btn), lv_color_hex(0x444444), 0);
+                    lv_obj_set_style_bg_color(id(mode_off_btn),  lv_color_hex(0x4a665c), 0);
+                    lv_obj_set_style_bg_color(id(mode_heat_btn), lv_color_hex(0x1E1E1E), 0);
+                    lv_obj_set_style_bg_color(id(mode_auto_btn), lv_color_hex(0x1E1E1E), 0);
+                    lv_obj_set_style_bg_color(id(mode_cool_btn), lv_color_hex(0x1E1E1E), 0);                    
+        - button:
+            id: mode_heat_btn
+            align: CENTER
+            x: -45
+            y: 210
+            width: 85
+            height: 40
+            styles: style_mode_btn
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "HEAT"
+                  text_font: montserrat_16
+            on_click:
+              then:
+                - lambda: |-
+                    lv_obj_set_style_border_color(id(mode_off_btn),  lv_color_hex(0x444444), 0);
+                    lv_obj_set_style_border_color(id(mode_heat_btn), lv_color_hex(0x19d14a), 0);
+                    lv_obj_set_style_border_color(id(mode_auto_btn), lv_color_hex(0x444444), 0);
+                    lv_obj_set_style_border_color(id(mode_cool_btn), lv_color_hex(0x444444), 0);
+                    lv_obj_set_style_bg_color(id(mode_off_btn),  lv_color_hex(0x1E1E1E), 0);
+                    lv_obj_set_style_bg_color(id(mode_heat_btn), lv_color_hex(0x4a665c), 0);
+                    lv_obj_set_style_bg_color(id(mode_auto_btn), lv_color_hex(0x1E1E1E), 0);
+                    lv_obj_set_style_bg_color(id(mode_cool_btn), lv_color_hex(0x1E1E1E), 0);   
+
+        - button:
+            id: mode_auto_btn
+            align: CENTER
+            x: 45
+            y: 210
+            width: 85
+            height: 40
+            styles: style_mode_btn
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "AUTO"
+                  text_font: montserrat_16
+            on_click:
+              then:
+                - lambda: |-
+                    lv_obj_set_style_border_color(id(mode_off_btn),  lv_color_hex(0x444444), 0);
+                    lv_obj_set_style_border_color(id(mode_heat_btn), lv_color_hex(0x444444), 0);
+                    lv_obj_set_style_border_color(id(mode_auto_btn), lv_color_hex(0x19d14a), 0);
+                    lv_obj_set_style_border_color(id(mode_cool_btn), lv_color_hex(0x444444), 0);
+                    lv_obj_set_style_bg_color(id(mode_off_btn),  lv_color_hex(0x1E1E1E), 0);
+                    lv_obj_set_style_bg_color(id(mode_heat_btn), lv_color_hex(0x1E1E1E), 0);
+                    lv_obj_set_style_bg_color(id(mode_auto_btn), lv_color_hex(0x4a665c), 0);
+                    lv_obj_set_style_bg_color(id(mode_cool_btn), lv_color_hex(0x1E1E1E), 0);   
+
+        - button:
+            id: mode_cool_btn
+            align: CENTER
+            x: 130
+            y: 210
+            width: 85
+            height: 40
+            styles: style_mode_btn
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "COOL"
+                  text_font: montserrat_16
+            on_click:
+              then:
+                - lambda: |-
+                    lv_obj_set_style_border_color(id(mode_off_btn),  lv_color_hex(0x444444), 0);
+                    lv_obj_set_style_border_color(id(mode_heat_btn), lv_color_hex(0x444444), 0);
+                    lv_obj_set_style_border_color(id(mode_auto_btn), lv_color_hex(0x444444), 0);
+                    lv_obj_set_style_border_color(id(mode_cool_btn), lv_color_hex(0x19d14a), 0);
+                    lv_obj_set_style_bg_color(id(mode_off_btn),  lv_color_hex(0x1E1E1E), 0);
+                    lv_obj_set_style_bg_color(id(mode_heat_btn), lv_color_hex(0x1E1E1E), 0);
+                    lv_obj_set_style_bg_color(id(mode_auto_btn), lv_color_hex(0x1E1E1E), 0);
+                    lv_obj_set_style_bg_color(id(mode_cool_btn), lv_color_hex(0x4a665c), 0);   
+
+# ── Climate entity sync (optional) ─────────────────────────────────
+# Uncomment to push setpoints back to Home Assistant climate entity
+# climate:
+#   - platform: thermostat
+#     name: "Room Climate"
+#     sensor: ha_current_temp
+#     heat_setpoint: heat_setpoint
+#     cool_setpoint: ac_setpoint
