@@ -45,12 +45,12 @@ globals:
     restore_value: false
     initial_value: "21"
 
-  - id: current_humi
+  - id: current_humidity
     type: float
     restore_value: false 
     initial_value: "50"
 
-  - id: dead_space
+  - id: control_hysteresis
     type: int
     restore_value: true
     initial_value: "2"
@@ -77,12 +77,19 @@ font:
           "\U000F001B", # mdi-air-conditioner( matches cooling status)
           "\U000F0210", # mdi-fan (matches fan status)
           "\U000F146C", # mdi-fan-alert (matches forced fan status)
+          "\U000F1B91", # mdi-wrench-cog (settings panel button)
           "\U000F0906" # mdi-power-standby (startup or idle status)
           ]
   - file: "fonts/Roboto-Regular.ttf"
     id: roboto_28
     size: 28
-    bpp: 4
+    bpp: 4    
+    extras:
+      - file: "fonts/materialdesignicons-webfont.ttf"
+        glyphs: [
+          "\U000F1B91", # mdi-wrench-cog (settings panel button)
+          "\U000F17A7", # mdi-arrow-left-top
+          ]
   - file: "fonts/Roboto-Regular.ttf"
     id: roboto_20
     size: 20
@@ -118,7 +125,7 @@ lvgl:
         y: 10
         width: SIZE_CONTENT
         height: SIZE_CONTENT
-        text_color: '0xf610ef'
+        text_color: '0x4069fc'
         text_opa: 1.0
         text_font: roboto_18
         text: !lambda 'return id(control_mode);' 
@@ -131,83 +138,29 @@ lvgl:
         y: 10
         width: SIZE_CONTENT
         height: SIZE_CONTENT
-        text_color: '0xf610ef'
+        text_color: '0x4069fc'
         text_opa: 1.0
         text_font: roboto_18
         text: "\U000F048E" 
         long_mode: wrap
         recolor: false
-    - arc:
-        id: heat_arc
-        align: CENTER
+    - slider:
+        id: heat_slider
+        align: TOP_MID
         x: 0
-        y: 0
-        scrollable: false
+        y: 60
         width: 420
-        height: 420
-        arc_color: '0xbdbcbe'
-        arc_opa: 0.0
-        arc_width: 30
-        arc_rounded: false
-        adjustable: false
+        height: 30
+        bg_color: '0x35A7FF'
+        bg_opa: 1.0
         clickable: false
-        min_value: !lambda 'return id(guage_min);'
-        max_value: !lambda 'return id(guage_max);'
+        min_value: 10
+        max_value: 30
         value: !lambda 'return id(target_temp);'
         mode: NORMAL
-        rotation: 0
-        start_angle: 150
-        end_angle: 30
         indicator:
-          arc_color: '0xFF6B35'
-          arc_width: 30
-          arc_opa: 1.0
-    - arc:
-        id: ac_arc
-        align: CENTER
-        x: 0
-        y: 0
-        width: 420
-        height: 420
-        arc_color: '0xababab'
-        arc_opa: 0.0
-        arc_width: 30
-        arc_rounded: false
-        adjustable: false
-        clickable: false
-        min_value: !lambda 'return id(guage_min);'
-        max_value: !lambda 'return id(guage_max);'
-        value: !lambda 'return id(guage_max) - id(target_temp) + 10;'
-        mode: REVERSE
-        rotation: 0
-        start_angle: 150
-        end_angle: 30
-        indicator:
-          arc_color: '0x35A7FF'
-          arc_width: 30
-          arc_opa: 1.0
-    - arc:
-        id: select_arc
-        align: CENTER
-        x: 0
-        y: 0
-        width: 420
-        height: 420
-        arc_color: '0xa5acb8'
-        arc_opa: 0.0
-        arc_width: 30
-        arc_rounded: false
-        adjustable: true
-        min_value: !lambda 'return id(guage_min);'
-        max_value: !lambda 'return id(guage_max);'
-        value: !lambda 'return id(target_temp);'
-        mode: NORMAL
-        rotation: 0
-        start_angle: 150
-        end_angle: 30        
-        indicator:
-          arc_width: 30
-          arc_opa: 0.0
+          bg_color: '0xFF6B35'
+          bg_opa: 1.0
         knob:
           bg_color: '0xa5acb8'
         on_change:
@@ -215,21 +168,19 @@ lvgl:
           - globals.set:
                 id: target_temp
                 value: !lambda 'return int(x);'
-          - lvgl.arc.update:
-              id: heat_arc
+          - lvgl.slider.update:
+              id: heat_slider
               value: !lambda 'return int(x);'
-          - lvgl.arc.update:
-              id: ac_arc
-              value: !lambda 'return int(id(guage_max)) - int(x) + 10;'
           - lambda: |-
               char buf[16];
               snprintf(buf, sizeof(buf), "%0.f°C", x);
               lv_label_set_text(id(current_target_display), buf);
-              // Enforce: HEAT must stay at least dead_space below AC if in Auto
+              // Enforce: HEAT must stay at least control_hysteresis below AC if in Auto
               if (id(control_mode) == "Auto") {
-                  id(heat_target) = x - id(dead_space)/2;
-                  id(ac_target) = x + id(dead_space)/2;
+                  id(heat_target) = x - id(control_hysteresis)/2;
+                  id(ac_target) = x + id(control_hysteresis)/2;
               }
+  
     - label:
         id: current_temp_display
         align: CENTER
@@ -239,10 +190,10 @@ lvgl:
         height: SIZE_CONTENT
         text_color: '0x2deb1e'
         text_opa: 1.0
-        text_font: montserrat_48
+        text_font: roboto_48
         text: !lambda |-
           char buf[32];
-          snprintf(buf, sizeof(buf), "%d°C / %.1f%%", int(id(current_temp)), id(current_humi));
+          snprintf(buf, sizeof(buf), "%d°C / %.1f%%", int(id(current_temp)), id(current_humidity));
           return std::string(buf);
         long_mode: wrap
         recolor: false
@@ -255,7 +206,7 @@ lvgl:
         height: SIZE_CONTENT
         text_color: '0x2deb1e'
         text_opa: 1.0
-        text_font: montserrat_20
+        text_font: roboto_20
         text: Average House Temp/Humidity
         long_mode: wrap
         recolor: false
@@ -268,7 +219,7 @@ lvgl:
         height: SIZE_CONTENT
         text_color: '0xe9de4f'
         text_opa: 1.0
-        text_font: montserrat_46
+        text_font: roboto_48
         text: 21 °C
         long_mode: wrap
         recolor: false
@@ -291,7 +242,7 @@ lvgl:
         y: 191
         width: SIZE_CONTENT
         height: SIZE_CONTENT
-        text_color: '0xf610ef'
+        text_color: '0x4069fc'
         text_opa: 1.0
         text_font: roboto_48
         text: !lambda |-
@@ -304,11 +255,24 @@ lvgl:
           return std::string("");
         long_mode: wrap
         recolor: false
-    on_swipe_left:
-      - lvgl.page.show:
-          id: config_screen
-          animation: fade_in
-          time: 500ms
+    - label:
+        id: settings_page_button
+        align: BOTTOM_RIGHT
+        x: -10
+        y: -10    
+        width: SIZE_CONTENT
+        height: SIZE_CONTENT
+        text_color: '0xf610ef'
+        text_opa: 1.0
+        text_font: roboto_28
+        text: "\U000F1B91"
+        long_mode: wrap
+        recolor: false
+        on_click:
+          - lvgl.page.show:
+              id: config_screen
+              animation: fade_in
+              time: 500ms
   - id: config_screen
     scrollable: false
     widgets:
@@ -333,31 +297,33 @@ lvgl:
             - lambda: |-
                 const char *txt;
                 if (text == "Off") {
-                  // example extra update when Off selected
-                  lv_obj_set_style_arc_opa(id(heat_arc), 0, LV_PART_INDICATOR);
-                  lv_obj_set_style_arc_opa(id(ac_arc), 0, LV_PART_INDICATOR);
-                  lv_obj_set_style_bg_opa(id(select_arc), 0, LV_PART_KNOB);
+                  // Hide slider when Off selected
+                  lv_obj_add_flag(id(heat_slider), LV_OBJ_FLAG_HIDDEN);
                   txt = "Off";
                 } else if (text == "Heat") {
                   txt = "Heating";
                   // show heat arc
-                  lv_obj_set_style_arc_opa(id(heat_arc), 255, LV_PART_INDICATOR);
-                  lv_obj_set_style_arc_opa(id(ac_arc), 0, LV_PART_INDICATOR);
-                  lv_obj_set_style_bg_opa(id(select_arc), 255, LV_PART_KNOB);
-                  txt = "Automatic";
-                  // auto mode customization
+                  lv_obj_clear_flag(id(heat_slider), LV_OBJ_FLAG_HIDDEN);
+                  lv_obj_set_style_bg_color(id(heat_slider), lv_color_hex(0x000000), LV_PART_MAIN);
+                  lv_obj_set_style_bg_color(id(heat_slider), lv_color_hex(0xFF6B350), LV_PART_INDICATOR);
+                  lv_obj_set_style_bg_opa(id(heat_slider), 255, LV_PART_INDICATOR);
+                  lv_obj_set_style_bg_opa(id(heat_slider), 255, LV_PART_KNOB);              
                 } else if (text == "Cool") {
                   txt = "Cooling";
                   // show cool arc
-                  lv_obj_set_style_arc_opa(id(heat_arc), 0, LV_PART_INDICATOR);
-                  lv_obj_set_style_arc_opa(id(ac_arc), 255, LV_PART_INDICATOR);
-                  lv_obj_set_style_bg_opa(id(select_arc), 255, LV_PART_KNOB);
+                  lv_obj_clear_flag(id(heat_slider), LV_OBJ_FLAG_HIDDEN);
+                  lv_obj_set_style_bg_color(id(heat_slider), lv_color_hex(0x35A7FF), LV_PART_MAIN);
+                  lv_obj_set_style_bg_color(id(heat_slider), lv_color_hex(0x000000), LV_PART_INDICATOR);
+                  lv_obj_set_style_bg_opa(id(heat_slider), 255, LV_PART_INDICATOR);
+                  lv_obj_set_style_bg_opa(id(heat_slider), 255, LV_PART_KNOB);  
                 } else if (text == "Auto") {
                   txt = "Automatic";
-                  // show cool arc
-                  lv_obj_set_style_arc_opa(id(heat_arc), 255, LV_PART_INDICATOR);
-                  lv_obj_set_style_arc_opa(id(ac_arc), 255, LV_PART_INDICATOR);
-                  lv_obj_set_style_bg_opa(id(select_arc), 255, LV_PART_KNOB);
+                  // auto mode customization
+                  lv_obj_clear_flag(id(heat_slider), LV_OBJ_FLAG_HIDDEN);
+                  lv_obj_set_style_bg_color(id(heat_slider), lv_color_hex(0x35A7FF), LV_PART_MAIN);
+                  lv_obj_set_style_bg_color(id(heat_slider), lv_color_hex(0xFF6B350), LV_PART_INDICATOR);
+                  lv_obj_set_style_bg_opa(id(heat_slider), 255, LV_PART_INDICATOR);
+                  lv_obj_set_style_bg_opa(id(heat_slider), 255, LV_PART_KNOB);    
                 } else {
                   txt = "";
                 }
@@ -370,7 +336,7 @@ lvgl:
         width: SIZE_CONTENT
         height: SIZE_CONTENT
         text_color: '0x2deb1e'
-        text_font: montserrat_20
+        text_font: roboto_20
         text: 'Operating Mode:'
         long_mode: wrap
         recolor: false
@@ -382,7 +348,7 @@ lvgl:
         width: SIZE_CONTENT
         height: SIZE_CONTENT
         text_color: '0x2deb1e'
-        text_font: montserrat_20
+        text_font: roboto_20
         text: "Auto Mode\nDead Zone"
         long_mode: wrap
         recolor: false
@@ -408,7 +374,7 @@ lvgl:
         width: SIZE_CONTENT
         height: SIZE_CONTENT
         text_color: '0x2deb1e'
-        text_font: montserrat_28
+        text_font: roboto_28
         text: °C
         long_mode: wrap
         recolor: false
@@ -434,11 +400,24 @@ lvgl:
         height: SIZE_CONTENT
         text_color: '0x2deb1e'
         text: "Manually\nToggle Fan"
-        text_font: montserrat_20
+        text_font: roboto_20
         long_mode: wrap
         recolor: false
-    on_swipe_right:
-      - lvgl.page.show:
-          id: main_screen
-          animation: fade_in
-          time: 500ms
+    - label:
+        id: main_page_button
+        align: BOTTOM_LEFT
+        x: 10
+        y: -10    
+        width: SIZE_CONTENT
+        height: SIZE_CONTENT
+        text_color: '0xf610ef'
+        text_opa: 1.0
+        text_font: roboto_28
+        text: "\U000F17A7"
+        long_mode: wrap
+        recolor: false
+        on_click:
+          - lvgl.page.show:
+              id: main_screen
+              animation: fade_in
+              time: 500ms
